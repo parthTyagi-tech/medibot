@@ -22,10 +22,34 @@ def load_patient_state(chat_session: ChatSession) -> PatientState:
     return PatientState()
 
 
-def save_patient_state(chat_session: ChatSession, patient_state: PatientState) -> None:
-    """Persist patient state to DB column."""
+def load_user_chronic_state(user) -> dict:
+    """Load persisted chronic clinical profile from User.chronic_state_json."""
+    raw = getattr(user, "chronic_state_json", None) if user else None
+    if raw:
+        try:
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            pass
+    return {}
+
+
+def save_user_chronic_state(user, patient_state: PatientState) -> None:
+    """Persist chronic clinical fields onto User.chronic_state_json."""
+    if user is not None and hasattr(user, "chronic_state_json") and patient_state is not None:
+        chronic_dict = patient_state.to_chronic_dict()
+        # Only overwrite if there is meaningful chronic state or existing stored JSON
+        if chronic_dict or user.chronic_state_json:
+            user.chronic_state_json = json.dumps(chronic_dict)
+
+
+def save_patient_state(chat_session: ChatSession, patient_state: PatientState, user=None) -> None:
+    """Persist patient state to ChatSession DB column and sync chronic fields to User."""
     if chat_session:
         chat_session.patient_state_json = json.dumps(patient_state.to_dict())
+    if user is not None:
+        save_user_chronic_state(user, patient_state)
 
 
 def get_active_session() -> ChatSession:

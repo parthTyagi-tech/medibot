@@ -251,6 +251,100 @@ class PatientState:
         except Exception:
             return cls()
 
+    def to_chronic_dict(self) -> Dict[str, Any]:
+        """
+        Extracts durable patient-level chronic attributes (persisted on User)
+        separately from acute episode state (symptoms, active_emergency, temperature).
+        Returns {} if no chronic attributes have been disclosed.
+        """
+        has_any = any([
+            self.age is not None,
+            self.is_infant_under_3mo,
+            self.is_pregnant,
+            self.is_elderly,
+            self.is_immunocompromised,
+            self.is_active_cancer_chemo,
+            self.has_cancer_history,
+            self.active_chemo_confirmed is not None,
+            bool(self.disclosed_conditions),
+            bool(self.conditions),
+            bool(self.medications),
+            bool(self.allergies),
+        ])
+        if not has_any:
+            return {}
+
+        return {
+            "age": self.age,
+            "age_unit": self.age_unit,
+            "is_infant_under_3mo": bool(self.is_infant_under_3mo),
+            "is_pregnant": bool(self.is_pregnant),
+            "is_elderly": bool(self.is_elderly),
+            "is_immunocompromised": bool(self.is_immunocompromised),
+            "is_active_cancer_chemo": bool(self.is_active_cancer_chemo),
+            "has_cancer_history": bool(self.has_cancer_history or self.is_active_cancer_chemo),
+            "active_chemo_confirmed": self.active_chemo_confirmed,
+            "stand_down_reason": self.stand_down_reason,
+            "disclosed_conditions": list(self.disclosed_conditions),
+            "conditions": list(self.conditions),
+            "medications": list(self.medications),
+            "allergies": list(self.allergies),
+            "chronic_updated_at": time.time(),
+        }
+
+    def hydrate_from_chronic(self, chronic_data: Optional[Dict[str, Any]]) -> None:
+        """
+        Merges durable user-level chronic attributes into this session's PatientState
+        without overwriting explicit disclosures or acute episode state from the active session.
+        Applies clinical TTL checks to time-bound conditions (pregnancy >280d, infant <3mo >90d).
+        """
+        if not chronic_data or not isinstance(chronic_data, dict):
+            return
+
+        now = time.time()
+        updated_at = chronic_data.get("chronic_updated_at")
+        infant_valid = True
+        preg_valid = True
+        if updated_at is not None:
+            try:
+                elapsed = now - float(updated_at)
+                infant_valid = elapsed <= (90 * 86400)
+                preg_valid = elapsed <= (280 * 86400)
+            except (TypeError, ValueError):
+                pass
+
+        if self.age is None and chronic_data.get("age") is not None:
+            self.age = chronic_data.get("age")
+            if chronic_data.get("age_unit"):
+                self.age_unit = chronic_data.get("age_unit", "years")
+
+        if infant_valid and chronic_data.get("is_infant_under_3mo"):
+            self.is_infant_under_3mo = True
+        if preg_valid and chronic_data.get("is_pregnant"):
+            self.is_pregnant = True
+        if chronic_data.get("is_elderly"):
+            self.is_elderly = True
+        if chronic_data.get("is_immunocompromised"):
+            self.is_immunocompromised = True
+        if chronic_data.get("is_active_cancer_chemo"):
+            self.is_active_cancer_chemo = True
+        if chronic_data.get("has_cancer_history") or chronic_data.get("is_active_cancer_chemo"):
+            self.has_cancer_history = True
+
+        if self.active_chemo_confirmed is None and chronic_data.get("active_chemo_confirmed") is not None:
+            self.active_chemo_confirmed = chronic_data.get("active_chemo_confirmed")
+            if self.active_chemo_confirmed is False and not self.stand_down_reason:
+                self.stand_down_reason = chronic_data.get("stand_down_reason")
+
+        for field_name in ("disclosed_conditions", "conditions", "medications", "allergies"):
+            existing = getattr(self, field_name)
+            existing_lower = {str(x).strip().lower() for x in existing}
+            for item in chronic_data.get(field_name, []) or []:
+                s_item = str(item).strip()
+                if s_item and s_item.lower() not in existing_lower:
+                    existing.append(s_item)
+                    existing_lower.add(s_item.lower())
+
 
 # ─────────────────────────────────────────────────────────────
 # 1.1 State-Aware Clinical Emergency Triage Engine
