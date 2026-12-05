@@ -237,6 +237,13 @@ class MedicalAgent(Agent):
     def _room(self) -> rtc.Room:
         return self.session.room_io.room
 
+    def _room_name(self) -> str | None:
+        try:
+            name = getattr(self._room(), "name", None)
+            return str(name).strip() if name else None
+        except Exception:
+            return None
+
     def _user_id(self) -> str | None:
         if self._user_identity:
             return self._user_identity
@@ -246,7 +253,7 @@ class MedicalAgent(Agent):
             return identity
         return None
 
-    async def ask_backend(self, message: str, user_id: str | None = None) -> str:
+    async def ask_backend(self, message: str, user_id: str | None = None, room_name: str | None = None) -> str:
         urls_to_try = [BACKEND_URL]
         _port = os.getenv("PORT", "5050").strip()
         fallback_url = f"http://127.0.0.1:{_port}"
@@ -261,6 +268,8 @@ class MedicalAgent(Agent):
                     payload = {"message": message}
                     if user_id:
                         payload["user_id"] = user_id
+                    if room_name:
+                        payload["room_name"] = room_name
                     body_bytes, headers = _build_signed_voice_request(payload, path="/voice_chat")
                     async with http.post(
                         f"{url}/voice_chat",
@@ -286,7 +295,7 @@ class MedicalAgent(Agent):
         logger.error(f"[ask_backend] All backend URLs exhausted. Last error: {last_error}")
         return "Sorry, I couldn't reach the medical backend."
 
-    async def stream_backend(self, message: str, user_id: str | None = None):
+    async def stream_backend(self, message: str, user_id: str | None = None, room_name: str | None = None):
         urls_to_try = [BACKEND_URL]
         _port = os.getenv("PORT", "5050").strip()
         fallback_url = f"http://127.0.0.1:{_port}"
@@ -299,6 +308,8 @@ class MedicalAgent(Agent):
                     payload = {"message": message, "stream": True}
                     if user_id:
                         payload["user_id"] = user_id
+                    if room_name:
+                        payload["room_name"] = room_name
                     body_bytes, headers = _build_signed_voice_request(payload, path="/voice_chat")
                     async with http.post(
                         f"{url}/voice_chat",
@@ -358,7 +369,11 @@ class MedicalAgent(Agent):
                 logger.info(f"[process_user_prompt] Step 2: Prompt injection detected, using refusal")
             else:
                 logger.info(f"[process_user_prompt] Step 2: Calling ask_backend...")
-                bot_response = await self.ask_backend(user_text, user_id=self._user_id())
+                bot_response = await self.ask_backend(
+                    user_text,
+                    user_id=self._user_id(),
+                    room_name=self._room_name(),
+                )
                 logger.info(f"[process_user_prompt] Step 2: Backend returned ({len(bot_response)} chars)")
 
             logger.info(f"[process_user_prompt] Step 3: Publishing bot transcript to room")

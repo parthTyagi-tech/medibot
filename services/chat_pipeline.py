@@ -41,6 +41,7 @@ from services.llm_classifier import (
 from services.chat_service import (
     get_active_session,
     get_active_session_for_user,
+    get_or_create_voice_session,
     build_history_text,
     load_patient_state,
     load_user_chronic_state,
@@ -117,7 +118,8 @@ def _get_dep(name: str, default: Any, source_module: Optional[str] = None) -> An
 def _resolve_session(
     user: Optional[User] = None,
     chat_session: Optional[ChatSession] = None,
-    channel: str = "web"
+    channel: str = "web",
+    room_name: Optional[str] = None,
 ) -> Optional[ChatSession]:
     """Resolves or initializes ChatSession based on channel and user context."""
     if chat_session is not None:
@@ -133,6 +135,8 @@ def _resolve_session(
     else:
         if user and hasattr(user, "id"):
             try:
+                if room_name:
+                    return get_or_create_voice_session(user.id, room_name=room_name)
                 return get_active_session_for_user(user.id)
             except Exception as e:
                 logger.warning("Failed to get active voice chat session: %s", type(e).__name__)
@@ -262,7 +266,12 @@ def _run_turn_sync(
     **kwargs
 ) -> str:
     """Synchronous pipeline execution returning the complete sanitized answer as a string."""
-    chat_session = _resolve_session(user=user, chat_session=chat_session, channel=channel)
+    chat_session = _resolve_session(
+        user=user,
+        chat_session=chat_session,
+        channel=channel,
+        room_name=kwargs.get("room_name"),
+    )
     patient_state, state_store = _load_and_sync_patient_state(chat_session, user=user)
     recent_turns = _fetch_recent_turns(chat_session)
 
@@ -738,7 +747,12 @@ def _run_turn_stream(
 ) -> Iterator[str]:
     """Streaming pipeline execution yielding sanitized chunks through StreamingGuardrailProcessor."""
     try:
-        chat_session = _resolve_session(user=user, chat_session=chat_session, channel=channel)
+        chat_session = _resolve_session(
+            user=user,
+            chat_session=chat_session,
+            channel=channel,
+            room_name=kwargs.get("room_name"),
+        )
         patient_state, state_store = _load_and_sync_patient_state(chat_session, user=user)
         recent_turns = _fetch_recent_turns(chat_session)
 

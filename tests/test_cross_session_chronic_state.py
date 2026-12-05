@@ -272,3 +272,113 @@ def test_time_bound_chronic_ttl_expires_stale_pregnancy_and_infant():
     assert ps.is_pregnant is False
     assert ps.is_infant_under_3mo is False
     assert ps.has_cancer_history is True  # Permanent history preserved
+
+
+def test_webrtc_voice_room_greeting_does_not_inherit_old_web_emergency():
+    """
+    Reproduces WebRTC voice bug: when a user has an active emergency in a previous Web Chat
+    session, starting a new WebRTC voice call (unique room_name) with 'Hello. How are you?'
+    must route via the LLM classifier as GREETING with zero background task enqueues, rather
+    than inheriting the old web session's Febrile Neutropenia lockdown. Turn 2 with 'I have a
+    fever' in the same voice room still hydrates chronic cancer history and escalates safely.
+    """
+    import hashlib
+    import hmac
+    import os
+
+    user = User(email="webrtc.parity@example.com", name="Parth", password_hash="hash")
+    user.chronic_state_json = json.dumps({
+        "has_cancer_history": True,
+        "is_active_cancer_chemo": True,
+        "disclosed_conditions": ["Cancer"],
+        "conditions": ["Active Chemotherapy/Cancer"],
+        "chronic_updated_at": time.time(),
+    })
+    db.session.add(user)
+    db.session.commit()
+
+    # Old web session with active Febrile Neutropenia emergency lockdown
+    old_web_state = PatientState(
+        has_cancer_history=True,
+        is_active_cancer_chemo=True,
+        current_symptoms=["fever"],
+        risk_tier="Emergency",
+        emergency_override_served=True,
+        active_emergency="Febrile Neutropenia Risk (Cancer History + Fever)",
+    )
+    old_web_session = ChatSession(
+        user_id=user.id,
+        title="Web Chat",
+        patient_state_json=json.dumps(old_web_state.to_dict()),
+    )
+    db.session.add(old_web_session)
+    db.session.commit()
+    old_web_session_id = old_web_session.id
+
+    client = app.test_client()
+    secret = os.getenv("VOICE_INTERNAL_SECRET", "test-voice-secret-key-for-test-suites-32chars")
+
+    def _post_voice(msg: str, room_name: str):
+        ts = str(int(time.time()))
+        payload = {"message": msg, "user_id": user.id, "room_name": room_name}
+        body_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+        canonical = f"{ts}:/voice_chat:{user.id}:".encode("utf-8") + body_bytes
+        sig = hmac.new(secret.encode("utf-8"), canonical, hashlib.sha256).hexdigest()
+        return client.post(
+            "/voice_chat",
+            data=body_bytes,
+            content_type="application/json",
+            headers={"X-Voice-Timestamp": ts, "X-Voice-Signature": sig},
+        )
+
+    room_name = "mediassist-voice-3-1796488287"
+
+    with patch("services.routing_service.classify_query") as mock_classify, \
+         patch("services.llm_classifier.generate_greeting", return_value="Hello! How can I assist you with your health today?"), \
+         patch("research.src.clinical_triage.extract_patient_state_llm", return_value=None), \
+         patch("services.chat_pipeline.enqueue_memory_update") as mock_mem, \
+         patch("services.chat_pipeline.enqueue_title_update") as mock_title, \
+         patch("services.chat_pipeline.enqueue_eval_safety_check") as mock_safety, \
+         patch("services.chat_pipeline.enqueue_eval_turn") as mock_eval, \
+         patch("services.chat_pipeline.retriever") as mock_retriever, \
+         patch("services.chat_pipeline.create_retrieval_chain") as mock_rag, \
+         patch.object(GroqChatModel, "invoke", return_value=MagicMock(content="Please contact your oncologist.")):
+
+        mock_retriever.invoke.return_value = []
+        mock_retriever.no_reference_mode = False
+        mock_chain = MagicMock()
+        mock_chain.invoke.return_value = {"answer": "Please seek urgent evaluation.", "context": []}
+        mock_rag.return_value = mock_chain
+
+        # Turn 1: Greeting inside brand-new WebRTC room
+        mock_classify.return_value = ClassifierResult(
+            intent="GREETING", language="en", confidence=0.98,
+            greeting_reply="Hello! How can I assist you with your health today?",
+            fallback=False,
+        )
+        resp1 = _post_voice("Hello. How are you?", room_name)
+        assert resp1.status_code == 200
+        answer1 = resp1.get_json()["response"]
+        assert "febrile neutropenia" not in answer1.lower()
+        assert "hello" in answer1.lower()
+        assert mock_classify.call_count == 1
+        mock_mem.assert_not_called()
+        mock_title.assert_not_called()
+        mock_safety.assert_not_called()
+        mock_eval.assert_not_called()
+
+        voice_sess = ChatSession.query.filter_by(user_id=user.id, title=f"Voice: {room_name}").first()
+        assert voice_sess is not None
+        assert voice_sess.id != old_web_session_id
+
+        # Turn 2: Symptom inside the SAME WebRTC room hydrates chronic cancer & escalates
+        mock_classify.return_value = ClassifierResult(
+            intent="MEDICAL", language="en", confidence=0.99, greeting_reply="", fallback=False,
+        )
+        resp2 = _post_voice("I have a fever right now.", room_name)
+        assert resp2.status_code == 200
+        answer2 = resp2.get_json()["response"]
+        assert "febrile neutropenia" in answer2.lower() or "oncology" in answer2.lower()
+        # Verify Turn 2 reused the exact same voice room session
+        all_room_sessions = ChatSession.query.filter_by(user_id=user.id, title=f"Voice: {room_name}").all()
+        assert len(all_room_sessions) == 1

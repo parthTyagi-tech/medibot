@@ -92,6 +92,7 @@ def voice_chat():
     data = request.get_json(silent=True) or {}
     msg  = data.get("message", "").strip()
     user_id = data.get("user_id")
+    room_name = (data.get("room_name") or data.get("room") or "").strip() or None
     stream = data.get("stream", False)
 
     if not msg:
@@ -111,9 +112,9 @@ def voice_chat():
         # non-streaming path
         try:
             if user:
-                answer = generate_voice_response(msg, user=user)
+                answer = generate_voice_response(msg, user=user, room_name=room_name)
             else:
-                answer = generate_voice_response(msg)
+                answer = generate_voice_response(msg, room_name=room_name)
         except Exception as e:
             current_app.logger.error(f"[voice_chat] Error generating voice response: {e}", exc_info=True)
             answer = "Sorry, something went wrong on my end."
@@ -121,7 +122,7 @@ def voice_chat():
 
     from services.chat_pipeline import run_turn
     return Response(
-        stream_with_context(run_turn(msg, user=user, channel="voice_stream")),
+        stream_with_context(run_turn(msg, user=user, channel="voice_stream", room_name=room_name)),
         mimetype="text/plain"
     )
 

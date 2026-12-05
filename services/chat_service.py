@@ -1,6 +1,7 @@
 import json
 import logging
 import traceback
+from typing import Optional
 from datetime import datetime, timezone
 from flask import session
 from flask_login import current_user
@@ -265,7 +266,30 @@ def get_active_session_for_user(user_id: int) -> ChatSession:
     return chat_session
 
 
-def generate_voice_response(msg: str, user=None) -> str:
+def get_or_create_voice_session(user_id: int, room_name: Optional[str] = None) -> ChatSession:
+    """
+    Retrieves or creates a dedicated ChatSession scoped to a WebRTC voice room
+    so new voice calls start with fresh acute state while still hydrating chronic
+    User profile traits, instead of inheriting an old Web Chat session.
+    """
+    if not room_name:
+        return get_active_session_for_user(user_id)
+
+    room_tag = f"Voice: {room_name.strip()[:180]}"
+    chat_session = (
+        ChatSession.query
+        .filter_by(user_id=user_id, title=room_tag)
+        .order_by(ChatSession.id.desc())
+        .first()
+    )
+    if not chat_session:
+        chat_session = ChatSession(user_id=user_id, title=room_tag)
+        db.session.add(chat_session)
+        db.session.commit()
+    return chat_session
+
+
+def generate_voice_response(msg: str, user=None, room_name: Optional[str] = None) -> str:
     """
     Generates a non-streaming voice response with full clinical triage parity.
     Delegates to the unified chat pipeline in services/chat_pipeline.py.
@@ -273,8 +297,8 @@ def generate_voice_response(msg: str, user=None) -> str:
     from services.chat_pipeline import run_turn
     try:
         uid = getattr(user, 'id', None)
-        logger.info(f"[generate_voice_response] START - msg='{msg[:60]}', user_id={uid}")
-        answer = run_turn(msg, user=user, channel="voice")
+        logger.info(f"[generate_voice_response] START - msg='{msg[:60]}', user_id={uid}, room={room_name}")
+        answer = run_turn(msg, user=user, channel="voice", room_name=room_name)
         final_answer = answer or "I am ready to assist with your medical questions."
         logger.info(f"[generate_voice_response] DONE - returning ({len(final_answer)} chars): '{final_answer[:80]}...'")
         return final_answer
