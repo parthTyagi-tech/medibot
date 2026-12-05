@@ -36,7 +36,7 @@ def is_greeting_text(text: str) -> bool:
 from research.src.auth import db, ChatSession, Message
 from research.src.memory import get_user_memory, clear_user_memory
 from deepgram_tts import text_to_speech
-from services.chat_service import get_active_session
+from services.chat_service import get_active_session, summarize_session
 from services.chat_pipeline import run_turn
 
 # Backward-compatibility import targets for legacy unit test patches
@@ -112,11 +112,15 @@ def index():
 def new_chat():
     session_id = session.get("chat_session_id")
     if session_id:
-        old_session = ChatSession.query.get(session_id)
+        old_session = ChatSession.query.filter_by(
+            id=session_id, user_id=current_user.id
+        ).first()
         if old_session:
             summarize_session(old_session)
 
     session.pop("chat_session_id", None)
+    session.pop("patient_state", None)
+    session.pop("active_emergency", None)
     return jsonify({"status": "ok"})
 
 

@@ -178,5 +178,31 @@ class MedicalChatBotTestCase(unittest.TestCase):
         # Verify deleted in DB
         self.assertIsNone(ChatSession.query.get(session_id))
 
+    def test_new_chat_with_active_session_succeeds(self):
+        """POST /new_chat with an active session must summarize without NameError and clear acute session keys."""
+        self.client.post('/signup', data={
+            'email': 'newchat@example.com',
+            'password': 'password123',
+            'confirm_password': 'password123'
+        })
+        user = User.query.filter_by(email='newchat@example.com').first()
+        cs = ChatSession(user_id=user.id, title='Existing Chat')
+        db.session.add(cs)
+        db.session.commit()
+
+        with self.client.session_transaction() as sess:
+            sess['chat_session_id'] = cs.id
+            sess['patient_state'] = {'active_emergency': 'Fever', 'emergency_turn_count': 2}
+            sess['active_emergency'] = 'Fever'
+
+        resp = self.client.post('/new_chat')
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.get_json(), {'status': 'ok'})
+
+        with self.client.session_transaction() as sess:
+            self.assertNotIn('chat_session_id', sess)
+            self.assertNotIn('patient_state', sess)
+            self.assertNotIn('active_emergency', sess)
+
 if __name__ == '__main__':
     unittest.main()
