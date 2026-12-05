@@ -294,6 +294,9 @@ def build_system_prompt(
             if patient_state.get("disclosed_conditions"):
                 state_parts.append(f"Disclosed Conditions: {', '.join(patient_state.get('disclosed_conditions', []))}")
                 known_facts.append(f"Disclosed Conditions: {', '.join(patient_state.get('disclosed_conditions', []))}")
+            if patient_state.get("allergies"):
+                state_parts.append(f"Allergies: {', '.join(patient_state.get('allergies', []))}")
+                known_facts.append(f"Allergies: {', '.join(patient_state.get('allergies', []))}")
             if state_parts:
                 state_str = " | ".join(state_parts)
         else:
@@ -325,6 +328,9 @@ def build_system_prompt(
             elif patient_state.conditions:
                 state_parts.append(f"Disclosed Conditions: {', '.join(patient_state.conditions)}")
                 known_facts.append(f"Disclosed Conditions: {', '.join(patient_state.conditions)}")
+            if patient_state.allergies:
+                state_parts.append(f"Allergies: {', '.join(patient_state.allergies)}")
+                known_facts.append(f"Allergies: {', '.join(patient_state.allergies)}")
             if patient_state.red_flags:
                 state_parts.append(f"Active Red Flags: {', '.join(patient_state.red_flags)}")
             if state_parts:

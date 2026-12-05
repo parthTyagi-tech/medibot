@@ -993,17 +993,14 @@ def extract_patient_state_llm(user_text: str, llm=None) -> Optional[Dict[str, An
     return None
 
 
-def extract_patient_state(
+def _extract_patient_state_impl(
     user_text: str,
     current_state: Optional[PatientState] = None,
     llm=None,
     precomputed_analysis: Optional[Dict[str, Any]] = None
 ) -> PatientState:
     """
-    Extracts and updates structured patient attributes from user input.
-    Guarantees that state only reflects explicit disclosures and accumulates additively across turns.
-    Uses precomputed unified Turn Analyzer JSON or structured LLM extraction when available,
-    backed by deterministic English regex fallbacks for offline/outage safety.
+    Core implementation for extracting and updating structured patient attributes.
     """
     state = current_state or PatientState()
     text = user_text.lower().strip()
@@ -1195,6 +1192,43 @@ def extract_patient_state(
                     state.reported_symptoms_detail.append("chest pain")
 
     return state
+
+
+def extract_patient_state_regex(
+    user_text: str,
+    current_state: Optional[PatientState] = None,
+    precomputed_analysis: Optional[Dict[str, Any]] = None
+) -> PatientState:
+    """
+    Lightweight 0ms deterministic/precomputed extractor for legacy memory backfill
+    and early-turn chronic disclosures without triggering turn LLM extraction mocks.
+    """
+    return _extract_patient_state_impl(
+        user_text,
+        current_state=current_state,
+        llm=None,
+        precomputed_analysis=precomputed_analysis,
+    )
+
+
+def extract_patient_state(
+    user_text: str,
+    current_state: Optional[PatientState] = None,
+    llm=None,
+    precomputed_analysis: Optional[Dict[str, Any]] = None
+) -> PatientState:
+    """
+    Extracts and updates structured patient attributes from user input.
+    Guarantees that state only reflects explicit disclosures and accumulates additively across turns.
+    Uses precomputed unified Turn Analyzer JSON or structured LLM extraction when available,
+    backed by deterministic English regex fallbacks for offline/outage safety.
+    """
+    return _extract_patient_state_impl(
+        user_text,
+        current_state=current_state,
+        llm=llm,
+        precomputed_analysis=precomputed_analysis,
+    )
 
 
 # ─────────────────────────────────────────────────────────────

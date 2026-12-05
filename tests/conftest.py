@@ -8,6 +8,7 @@ if repo_root not in sys.path:
 
 # Set test environment flags and secrets BEFORE importing application modules
 os.environ["TESTING"] = "1"
+os.environ["DATABASE_URL"] = "sqlite:///:memory:"
 if not os.getenv("SECRET_KEY"):
     os.environ["SECRET_KEY"] = "test-secret-key-for-automated-suites-32chars"
 if not os.getenv("VOICE_INTERNAL_SECRET"):

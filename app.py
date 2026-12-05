@@ -79,7 +79,13 @@ app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 engine_options = {
     "pool_pre_ping": True,
 }
-if not db_url.startswith("sqlite"):
+if db_url == "sqlite:///:memory:":
+    from sqlalchemy.pool import StaticPool
+    engine_options = {
+        "poolclass": StaticPool,
+        "connect_args": {"check_same_thread": False},
+    }
+elif not db_url.startswith("sqlite"):
     engine_options["pool_recycle"] = 280
     engine_options["pool_timeout"] = 20
 
