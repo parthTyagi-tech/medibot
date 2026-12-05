@@ -36,6 +36,9 @@ def run_migrations(engine=None):
             if "memory" not in existing_cols:
                 logger.info("Migrating: Adding 'memory' column to 'user' table...")
                 conn.execute(text('ALTER TABLE "user" ADD COLUMN memory TEXT DEFAULT \'\''))
+            if "chronic_state_json" not in existing_cols:
+                logger.info("Migrating: Adding 'chronic_state_json' column to 'user' table...")
+                conn.execute(text('ALTER TABLE "user" ADD COLUMN chronic_state_json TEXT DEFAULT \'\''))
             if "reset_otp" not in existing_cols:
                 logger.info("Migrating: Adding 'reset_otp' column to 'user' table...")
                 conn.execute(text('ALTER TABLE "user" ADD COLUMN reset_otp VARCHAR(10)'))

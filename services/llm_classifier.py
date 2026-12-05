@@ -64,7 +64,7 @@ logger = logging.getLogger("llm-classifier")
 
 VALID_INTENTS = {"MEDICAL", "GREETING", "NON_MEDICAL"}
 ALLOWED_LANGUAGES = {"en", "es", "fr", "de", "it", "nl", "ja"}
-CLASSIFY_MAX_TOKENS = 400
+CLASSIFY_MAX_TOKENS = 500
 GREETING_MAX_TOKENS = 80
 
 # ─────────────────────────────────────────────────────────────
@@ -161,6 +161,7 @@ class ClassifierResult:
     raw_response: Optional[Dict[str, Any]] = None
     fallback: bool = False   # True if produced by deterministic rule fallback
     latency_ms: float = 0.0
+    turn_analysis: Optional[Dict[str, Any]] = None
 
 
 _COUNTER_LOCK = threading.Lock()
@@ -393,13 +394,27 @@ def _validate_payload(data: Any) -> Optional[ClassifierResult]:
     # Greeting text is generated exclusively by generate_greeting().
     greeting_reply = ""
 
+    # Optional structured Turn Analyzer payload (backward-compatible)
+    turn_analysis: Optional[Dict[str, Any]] = None
+    if any(k in data for k in ("subject", "acute", "chronic_updates")):
+        raw_subject = str(data.get("subject", "self")).strip().lower()
+        subject = raw_subject if raw_subject in ("self", "third_party") else "self"
+        acute = data.get("acute") if isinstance(data.get("acute"), dict) else {}
+        chronic = data.get("chronic_updates") if isinstance(data.get("chronic_updates"), dict) else {}
+        turn_analysis = {
+            "subject": subject,
+            "acute": acute,
+            "chronic_updates": chronic,
+        }
+
     return ClassifierResult(
         intent=intent_norm,
         language=language,
         confidence=confidence,
         greeting_reply=greeting_reply,
         raw_response=data,
-        fallback=False
+        fallback=False,
+        turn_analysis=turn_analysis
     )
 
 

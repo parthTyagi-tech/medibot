@@ -42,6 +42,11 @@ class User(UserMixin, db.Model):
         default=""
     )
 
+    chronic_state_json = db.Column(
+        db.Text,
+        default=""
+    )
+
     sessions = db.relationship(
         'ChatSession',
         backref='user',

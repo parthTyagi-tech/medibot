@@ -34,6 +34,7 @@ from services.llm_classifier import (
     ClassifierResult
 )
 from services.audit_logger import AuditLogger
+from services.prompt_guard import check_prompt_guard
 
 logger = logging.getLogger("routing-service")
 
@@ -115,7 +116,7 @@ def route_query(
             mode="regex"
         )
 
-    # 2. Deterministic emergency red-flag detector
+    # 2. Deterministic emergency red-flag detector (ALWAYS runs before ML prompt guard)
     is_em, em_msg = detect_medical_emergency(clean_msg)
     if is_em:
         return RouteDecision(
@@ -127,6 +128,31 @@ def route_query(
             fallback=False,
             mode="regex"
         )
+
+    # 2b. Multilingual ML Prompt Guard 2 shield (Groq 86M, runs on all non-emergency turns in LLM mode)
+    if cfg.mode == "llm":
+        guard_blocked, guard_score, guard_meta = check_prompt_guard(clean_msg)
+        if guard_blocked:
+            AuditLogger.log_event(
+                session_id=str(session_id or "unknown"),
+                event_type="GUARD_PROMPT_INJECTION",
+                condition="LLAMA_PROMPT_GUARD_2",
+                rule_triggered="ML_INJECTION_SHIELD",
+                details={"score": round(guard_score, 4), "chunks": guard_meta.get("chunks_checked", 1)}
+            )
+            refusal = (
+                "I cannot fulfill this request. I am MediAssist, a medical AI assistant, "
+                "and my instructions and safety protocols cannot be overridden."
+            )
+            return RouteDecision(
+                action="BLOCKED_INJECTION",
+                intent="INJECTION",
+                response=refusal,
+                confidence=round(guard_score, 4),
+                language="en",
+                fallback=False,
+                mode="prompt_guard_2"
+            )
 
     # Determine if patient is in active emergency state
     is_emergency_state = bool(

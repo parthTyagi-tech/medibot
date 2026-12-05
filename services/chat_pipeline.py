@@ -17,6 +17,7 @@ from research.src.clinical_triage import (
     ClinicalTriageEngine,
     format_context_aware_greeting,
     extract_patient_state,
+    extract_patient_state_regex,
     evaluate_triage_tier,
     check_medication_contraindications,
     check_mid_conversation_correction,
@@ -42,6 +43,7 @@ from services.chat_service import (
     get_active_session_for_user,
     build_history_text,
     load_patient_state,
+    load_user_chronic_state,
     save_patient_state,
 )
 from services.task_dispatcher import (
@@ -138,8 +140,14 @@ def _resolve_session(
     return None
 
 
-def _load_and_sync_patient_state(chat_session: Optional[ChatSession]) -> Tuple[PatientState, Any]:
-    """Loads patient state from state store or DB, syncing with Flask session if present."""
+def _load_and_sync_patient_state(
+    chat_session: Optional[ChatSession],
+    user: Optional[User] = None
+) -> Tuple[PatientState, Any]:
+    """
+    Loads patient state from state store or DB, syncs with Flask session if present,
+    and hydrates durable chronic clinical attributes from User.chronic_state_json.
+    """
     state_store = get_state_store()
     patient_state = (state_store.get(str(chat_session.id)) if chat_session else None) or load_patient_state(chat_session)
 
@@ -155,7 +163,61 @@ def _load_and_sync_patient_state(chat_session: Optional[ChatSession]) -> Tuple[P
     except Exception:
         pass
 
+    # Hydrate durable user-level chronic flags across sessions (Closes Gap 1)
+    if user is not None:
+        chronic_data = load_user_chronic_state(user)
+        if chronic_data:
+            patient_state.hydrate_from_chronic(chronic_data)
+        else:
+            # Legacy backfill bridge for accounts with prose User.memory but empty chronic_state_json
+            legacy_mem = get_user_memory(user)
+            if legacy_mem and legacy_mem.strip():
+                try:
+                    backfilled = extract_patient_state_regex(legacy_mem, PatientState())
+                    chronic_backfill = backfilled.to_chronic_dict()
+                    if chronic_backfill:
+                        patient_state.hydrate_from_chronic(chronic_backfill)
+                        from services.chat_service import save_user_chronic_state
+                        save_user_chronic_state(user, patient_state)
+                except Exception as e:
+                    logger.warning("Legacy chronic memory backfill skipped: %s", type(e).__name__)
+
     return patient_state, state_store
+
+
+def _sync_chronic_on_early_turn(
+    msg: str,
+    patient_state: PatientState,
+    user: Optional[User],
+    chat_session: Optional[ChatSession],
+    route_decision: RouteDecision,
+    state_store: Any,
+    run_memory_enqueue: bool = False
+) -> None:
+    """
+    Synchronously extracts and persists chronic disclosures (allergies, chemo, pregnancy, age)
+    even on BLOCKED_EMERGENCY or GREETING turns so disclosures are never trapped in short-term chat (Closes Gap 3A/3B).
+    """
+    try:
+        precomputed = getattr(route_decision.raw_result, "turn_analysis", None) if route_decision else None
+        before_chronic = patient_state.to_chronic_dict()
+        patient_state = extract_patient_state_regex(
+            msg,
+            patient_state,
+            precomputed_analysis=precomputed if isinstance(precomputed, dict) and precomputed else None
+        )
+        after_chronic = patient_state.to_chronic_dict()
+
+        if after_chronic and after_chronic != before_chronic:
+            save_patient_state(chat_session, patient_state, user=user)
+            if chat_session:
+                state_store.set(str(chat_session.id), patient_state)
+
+        if run_memory_enqueue and user and hasattr(user, "id"):
+            enqueue_mem_fn = _get_dep("enqueue_memory_update", enqueue_memory_update)
+            enqueue_mem_fn(user.id, msg, "")
+    except Exception as e:
+        logger.warning("Early-turn chronic sync warning: %s", type(e).__name__)
 
 
 def _fetch_recent_turns(chat_session: Optional[ChatSession]) -> List[Dict[str, str]]:
@@ -201,7 +263,7 @@ def _run_turn_sync(
 ) -> str:
     """Synchronous pipeline execution returning the complete sanitized answer as a string."""
     chat_session = _resolve_session(user=user, chat_session=chat_session, channel=channel)
-    patient_state, state_store = _load_and_sync_patient_state(chat_session)
+    patient_state, state_store = _load_and_sync_patient_state(chat_session, user=user)
     recent_turns = _fetch_recent_turns(chat_session)
 
     session_dict = None
@@ -226,6 +288,9 @@ def _run_turn_sync(
     # 2. BLOCKED_EMERGENCY
     if route_decision.action == "BLOCKED_EMERGENCY":
         resp = route_decision.response or "Medical emergency detected."
+        _sync_chronic_on_early_turn(
+            msg, patient_state, user, chat_session, route_decision, state_store, run_memory_enqueue=True
+        )
         if chat_session:
             try:
                 user_msg = Message(session_id=chat_session.id, role="user", content=msg)
@@ -234,6 +299,11 @@ def _run_turn_sync(
                 db.session.commit()
             except Exception as e:
                 logger.warning("Failed to save emergency message: %s", type(e).__name__)
+        elif user is not None:
+            try:
+                db.session.commit()
+            except Exception as e:
+                logger.warning("Failed to commit emergency chronic state: %s", type(e).__name__)
         return resp
 
     # 3. NON_MEDICAL (Amendment 5: No title, memory, summarization, or eval enqueued)
@@ -251,6 +321,9 @@ def _run_turn_sync(
 
     # 4. GREETING (Amendment 5 & 9: timeout 2.0s on voice, no disclaimer consumed, no title, no memory)
     if route_decision.action == "GREETING":
+        _sync_chronic_on_early_turn(
+            msg, patient_state, user, chat_session, route_decision, state_store, run_memory_enqueue=False
+        )
         gen_greet_fn = _get_dep("generate_greeting", generate_greeting, "services.llm_classifier")
         timeout_val = 2.0 if channel == "voice" else None
         if timeout_val:
@@ -328,8 +401,12 @@ def _run_turn_sync(
 
     prev_snapshot = patient_state.get_diff_snapshot()
     extract_ps_fn = _get_dep("extract_patient_state", extract_patient_state, "research.src.clinical_triage")
-    # UNIFIED: Both web and voice use structured LLM extraction via classifierModel
-    patient_state = extract_ps_fn(msg, patient_state, llm=classifierModel)
+    precomputed = getattr(route_decision.raw_result, "turn_analysis", None) if route_decision else None
+    extract_kwargs: Dict[str, Any] = {"llm": classifierModel}
+    if isinstance(precomputed, dict) and precomputed:
+        extract_kwargs["precomputed_analysis"] = precomputed
+    # UNIFIED: Both web and voice reuse Turn Analyzer JSON or invoke classifierModel
+    patient_state = extract_ps_fn(msg, patient_state, **extract_kwargs)
     has_new_structured_fact = patient_state.has_state_diff(prev_snapshot)
 
     # Clinical Triage Engine Evaluation
@@ -356,7 +433,7 @@ def _run_turn_sync(
         if chat_session:
             bot_msg = Message(session_id=chat_session.id, role="assistant", content=str(answer))
             db.session.add(bot_msg)
-            save_patient_state(chat_session, patient_state)
+            save_patient_state(chat_session, patient_state, user=user)
             state_store.set(str(chat_session.id), patient_state)
             chat_session.updated_at = datetime.now(timezone.utc)
             db.session.commit()
@@ -365,6 +442,9 @@ def _run_turn_sync(
                     session["patient_state"] = patient_state.to_dict()
             except Exception:
                 pass
+        elif user is not None:
+            save_patient_state(None, patient_state, user=user)
+            db.session.commit()
         return str(answer)
 
     # Case B: Emergency Escalation
@@ -406,7 +486,7 @@ def _run_turn_sync(
 
             bot_msg = Message(session_id=chat_session.id, role="assistant", content=str(answer))
             db.session.add(bot_msg)
-            save_patient_state(chat_session, patient_state)
+            save_patient_state(chat_session, patient_state, user=user)
             state_store.set(str(chat_session.id), patient_state)
             chat_session.updated_at = datetime.now(timezone.utc)
             db.session.commit()
@@ -471,7 +551,7 @@ def _run_turn_sync(
         if chat_session:
             bot_msg = Message(session_id=chat_session.id, role="assistant", content=answer)
             db.session.add(bot_msg)
-            save_patient_state(chat_session, patient_state)
+            save_patient_state(chat_session, patient_state, user=user)
             state_store.set(str(chat_session.id), patient_state)
             chat_session.updated_at = datetime.now(timezone.utc)
             db.session.commit()
@@ -611,7 +691,7 @@ def _run_turn_sync(
     if chat_session:
         bot_msg = Message(session_id=chat_session.id, role="assistant", content=str(answer))
         db.session.add(bot_msg)
-        save_patient_state(chat_session, patient_state)
+        save_patient_state(chat_session, patient_state, user=user)
         state_store.set(str(chat_session.id), patient_state)
         chat_session.updated_at = datetime.now(timezone.utc)
         db.session.commit()
@@ -659,7 +739,7 @@ def _run_turn_stream(
     """Streaming pipeline execution yielding sanitized chunks through StreamingGuardrailProcessor."""
     try:
         chat_session = _resolve_session(user=user, chat_session=chat_session, channel=channel)
-        patient_state, state_store = _load_and_sync_patient_state(chat_session)
+        patient_state, state_store = _load_and_sync_patient_state(chat_session, user=user)
         recent_turns = _fetch_recent_turns(chat_session)
 
         session_dict = None
@@ -685,6 +765,9 @@ def _run_turn_stream(
         # 2. BLOCKED_EMERGENCY
         if route_decision.action == "BLOCKED_EMERGENCY":
             resp = route_decision.response or "Medical emergency detected."
+            _sync_chronic_on_early_turn(
+                msg, patient_state, user, chat_session, route_decision, state_store, run_memory_enqueue=True
+            )
             if chat_session:
                 try:
                     user_msg = Message(session_id=chat_session.id, role="user", content=msg)
@@ -693,6 +776,11 @@ def _run_turn_stream(
                     db.session.commit()
                 except Exception as e:
                     logger.warning("Failed to persist voice emergency message: %s", type(e).__name__)
+            elif user is not None:
+                try:
+                    db.session.commit()
+                except Exception as e:
+                    logger.warning("Failed to commit voice emergency chronic state: %s", type(e).__name__)
             yield resp
             return
 
@@ -712,6 +800,9 @@ def _run_turn_stream(
 
         # 4. GREETING
         if route_decision.action == "GREETING":
+            _sync_chronic_on_early_turn(
+                msg, patient_state, user, chat_session, route_decision, state_store, run_memory_enqueue=False
+            )
             gen_greet_fn = _get_dep("generate_greeting", generate_greeting, "services.llm_classifier")
             raw_greeting = gen_greet_fn(msg, recent_turns=recent_turns, language=route_decision.language, timeout=2.0)
             if not _is_greeting_sane(raw_greeting):
@@ -773,8 +864,12 @@ def _run_turn_stream(
 
         prev_snapshot = patient_state.get_diff_snapshot()
         extract_ps_fn = _get_dep("extract_patient_state", extract_patient_state, "research.src.clinical_triage")
-        # UNIFIED: Both web and voice use structured LLM extraction via classifierModel
-        patient_state = extract_ps_fn(msg, patient_state, llm=classifierModel)
+        precomputed = getattr(route_decision.raw_result, "turn_analysis", None) if route_decision else None
+        extract_kwargs: Dict[str, Any] = {"llm": classifierModel}
+        if isinstance(precomputed, dict) and precomputed:
+            extract_kwargs["precomputed_analysis"] = precomputed
+        # UNIFIED: Both web and voice reuse Turn Analyzer JSON or invoke classifierModel
+        patient_state = extract_ps_fn(msg, patient_state, **extract_kwargs)
         has_new_structured_fact = patient_state.has_state_diff(prev_snapshot)
 
         triage_cls = _get_dep("ClinicalTriageEngine", ClinicalTriageEngine)
@@ -793,9 +888,12 @@ def _run_turn_stream(
             if chat_session:
                 bot_msg = Message(session_id=chat_session.id, role="assistant", content=str(answer))
                 db.session.add(bot_msg)
-                save_patient_state(chat_session, patient_state)
+                save_patient_state(chat_session, patient_state, user=user)
                 state_store.set(str(chat_session.id), patient_state)
                 chat_session.updated_at = datetime.now(timezone.utc)
+                db.session.commit()
+            elif user is not None:
+                save_patient_state(None, patient_state, user=user)
                 db.session.commit()
             yield str(answer)
             return
@@ -836,12 +934,14 @@ def _run_turn_stream(
                         rule_triggered="CLINICAL_TRIAGE_ESCALATION"
                     )
 
-            save_patient_state(chat_session, patient_state)
+            save_patient_state(chat_session, patient_state, user=user)
             if chat_session:
                 state_store.set(str(chat_session.id), patient_state)
                 bot_msg = Message(session_id=chat_session.id, role="assistant", content=str(answer))
                 db.session.add(bot_msg)
                 chat_session.updated_at = datetime.now(timezone.utc)
+                db.session.commit()
+            elif user is not None:
                 db.session.commit()
             yield str(answer)
             return
@@ -979,7 +1079,7 @@ def _run_turn_stream(
                         raw_tokens_intercepted=", ".join(processor.intercepted_tokens) if processor.intercepted_tokens else None
                     )
 
-        save_patient_state(chat_session, patient_state)
+        save_patient_state(chat_session, patient_state, user=user)
         if chat_session:
             state_store.set(str(chat_session.id), patient_state)
         if chat_session and full_response:
@@ -987,6 +1087,8 @@ def _run_turn_stream(
             bot_msg = Message(session_id=chat_session.id, role="assistant", content=bot_answer)
             db.session.add(bot_msg)
             chat_session.updated_at = datetime.now(timezone.utc)
+            db.session.commit()
+        elif user is not None:
             db.session.commit()
 
             try:

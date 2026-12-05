@@ -52,6 +52,7 @@ Do NOT store:
 
 Rules:
 - Keep memory concise.
+- NEVER drop or evict critical medical allergies, cancer/chemo history, pregnancy, or chronic conditions to save space.
 - Remove duplicates.
 - Merge related facts.
 - Keep under 150 words.
@@ -76,11 +77,13 @@ Return ONLY the updated memory, nothing else.
 
 def clear_user_memory(user):
     """
-    Clear all memory for a user.
+    Clear all long-term prose memory and structured chronic clinical state for a user.
     """
 
     if user:
         user.memory = ""
+        if hasattr(user, "chronic_state_json"):
+            user.chronic_state_json = ""
 
 
 def memory_exists(user):

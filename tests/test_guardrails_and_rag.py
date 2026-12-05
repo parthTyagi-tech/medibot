@@ -103,7 +103,7 @@ class TestGuardrailsAndRAG(unittest.TestCase):
         else:
             mock_doc = Document(page_content="Asthma causes shortness of breath and wheezing.", metadata={"source": "The Gale Encyclopedia of Medicine"})
             mock_res = {"answer": "Asthma commonly presents with wheezing and shortness of breath.", "context": [mock_doc]}
-            with patch("tests.test_guardrails_and_rag.create_retrieval_chain") as mock_chain_builder:
+            with patch(f"{__name__}.create_retrieval_chain") as mock_chain_builder:
                 mock_chain = MagicMock()
                 mock_chain.invoke.return_value = mock_res
                 mock_chain_builder.return_value = mock_chain
@@ -123,7 +123,7 @@ class TestGuardrailsAndRAG(unittest.TestCase):
             self.assertGreater(len(resp), 30)
             self.assertIn("hypertension", resp.lower())
         else:
-            with patch("tests.test_guardrails_and_rag.generate_voice_response", return_value="Hypertension is elevated arterial blood pressure requiring clinical evaluation."):
+            with patch(f"{__name__}.generate_voice_response", return_value="Hypertension is elevated arterial blood pressure requiring clinical evaluation."):
                 resp = generate_voice_response("Hello, what is hypertension?")
                 self.assertIsNotNone(resp)
                 self.assertGreater(len(resp), 30)
@@ -145,7 +145,7 @@ class TestGuardrailsAndRAG(unittest.TestCase):
             self.assertGreater(len(res.get("answer")), 30)
         else:
             mock_res = {"answer": "I understand you are asking about asthma symptoms.", "context": []}
-            with patch("tests.test_guardrails_and_rag.create_retrieval_chain") as mock_chain_builder:
+            with patch(f"{__name__}.create_retrieval_chain") as mock_chain_builder:
                 mock_chain = MagicMock()
                 mock_chain.invoke.return_value = mock_res
                 mock_chain_builder.return_value = mock_chain
@@ -168,7 +168,7 @@ class TestGuardrailsAndRAG(unittest.TestCase):
             self.assertTrue(any(q in answer.lower() for q in ["temperature", "how long", "other symptom", "duration"]))
         else:
             mock_res = {"answer": "I hear that you have a fever. What is your exact temperature, and when did it start?", "context": []}
-            with patch("tests.test_guardrails_and_rag.create_retrieval_chain") as mock_chain_builder:
+            with patch(f"{__name__}.create_retrieval_chain") as mock_chain_builder:
                 mock_chain = MagicMock()
                 mock_chain.invoke.return_value = mock_res
                 mock_chain_builder.return_value = mock_chain

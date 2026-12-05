@@ -231,6 +231,14 @@ def get_user_memory_route():
 def clear_user_memory_route():
     try:
         clear_user_memory(current_user)
+        session.pop("patient_state", None)
+        active_sid = session.get("chat_session_id")
+        if active_sid:
+            active_cs = ChatSession.query.filter_by(id=active_sid, user_id=current_user.id).first()
+            if active_cs:
+                active_cs.patient_state_json = ""
+            from services.state_store import get_state_store
+            get_state_store().delete(str(active_sid))
         db.session.commit()
         return jsonify({"status": "ok"})
     except Exception as e:
