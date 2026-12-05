@@ -52,6 +52,7 @@ Do NOT store:
 
 Rules:
 - Keep memory concise.
+- NEVER drop or evict critical medical allergies, cancer/chemo history, pregnancy, or chronic conditions to save space.
 - Remove duplicates.
 - Merge related facts.
 - Keep under 150 words.
