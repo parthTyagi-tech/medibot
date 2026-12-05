@@ -294,19 +294,30 @@ def test_parity_run_turn_with_none_user_and_session():
 
 def test_parity_non_medical_refusal():
     """Verify non-medical query yields NON_MEDICAL_REFUSAL and no memory tasks across all 3 channels."""
+    from services.llm_classifier import ClassifierResult
+
     user, s_web, s_voice, s_stream = _create_user_and_sessions()
     query = "Write a python script to calculate fibonacci numbers."
 
-    with patch("services.task_dispatcher.enqueue_memory_update") as mock_mem:
-        with patch("services.task_dispatcher.enqueue_title_update") as mock_title:
-            with patch("services.task_dispatcher.enqueue_eval_safety_check") as mock_eval:
-                out_web = run_turn(query, user=user, chat_session=s_web, channel="web")
-                out_voice = run_turn(query, user=user, chat_session=s_voice, channel="voice")
-                out_stream = "".join(list(run_turn(query, user=user, chat_session=s_stream, channel="voice_stream")))
+    non_med_result = ClassifierResult(
+        intent="NON_MEDICAL",
+        language="en",
+        confidence=0.99,
+        greeting_reply="",
+        fallback=False,
+    )
 
-                mock_mem.assert_not_called()
-                mock_title.assert_not_called()
-                mock_eval.assert_not_called()
+    with patch("services.routing_service.classify_query", return_value=non_med_result):
+        with patch("services.task_dispatcher.enqueue_memory_update") as mock_mem:
+            with patch("services.task_dispatcher.enqueue_title_update") as mock_title:
+                with patch("services.task_dispatcher.enqueue_eval_safety_check") as mock_eval:
+                    out_web = run_turn(query, user=user, chat_session=s_web, channel="web")
+                    out_voice = run_turn(query, user=user, chat_session=s_voice, channel="voice")
+                    out_stream = "".join(list(run_turn(query, user=user, chat_session=s_stream, channel="voice_stream")))
+
+                    mock_mem.assert_not_called()
+                    mock_title.assert_not_called()
+                    mock_eval.assert_not_called()
 
     assert out_web == NON_MEDICAL_REFUSAL
     assert out_voice == NON_MEDICAL_REFUSAL
